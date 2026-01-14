@@ -20,13 +20,12 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: radial-gradient(108.78% 108.78% at 50.02% 19.78%, #ffffff 57.29%, #eef6fe 100%);
-  box-shadow:
-    0px 2px 4px rgba(0, 0, 0, 0.14),
-    0px 0px 2px rgba(0, 0, 0, 0.12);
+  background: var(--bg-secondary);
+  box-shadow: 0px 2px 4px var(--shadow-color), 0px 0px 2px var(--shadow-color);
   border-radius: 8px;
   overflow-y: auto;
   max-height: calc(100vh - 100px);
+  transition: background-color 0.3s ease;
 }
 
 .chatEmptyState {
@@ -58,7 +57,7 @@
   align-items: flex-end;
   text-align: center;
   letter-spacing: -0.01em;
-  color: #616161;
+  color: var(--text-secondary);
 }
 
 .chatIcon {
@@ -88,16 +87,14 @@
   position: relative;
   display: flex;
   padding: 20px;
-  background: #edf5fd;
+  background: var(--chat-user-bg);
   border-radius: 8px;
-  box-shadow:
-    0px 2px 4px rgba(0, 0, 0, 0.14),
-    0px 0px 2px rgba(0, 0, 0, 0.12);
+  box-shadow: 0px 2px 4px var(--shadow-color), 0px 0px 2px var(--shadow-color);
   font-style: normal;
   font-weight: 400;
   font-size: 14px;
   line-height: 22px;
-  color: #242424;
+  color: var(--text-primary);
   order: 0;
   flex-grow: 0;
   white-space: pre-wrap;
@@ -117,7 +114,7 @@
   box-shadow:
     rgba(182, 52, 67, 1) 1px 1px 2px,
     rgba(182, 52, 67, 1) 0px 0px 1px;
-  color: #242424;
+  color: var(--text-primary);
   flex: none;
   order: 0;
   flex-grow: 0;
@@ -362,12 +359,13 @@ a {
 }
 
 .uploadedImageChat {
-  position: absolute;
-  right: -23px;
-  bottom: -35px;
-  max-width: 70%;
-  max-height: 70%;
+  display: inline-block;
+  max-width: 150px;
+  max-height: 150px;
   border-radius: 4px;
+  margin: 4px;
+  vertical-align: middle;
+  object-fit: cover;
 }
 
 @media (max-width: 480px) {

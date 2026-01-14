@@ -12,7 +12,8 @@
     "lint:fix": "npx eslint --fix",
     "prettier": "npx prettier src --check",
     "prettier:fix": "npx prettier src --write",
-    "format": "npm run prettier:fix && npm run lint:fix"
+    "format": "npm run prettier:fix && npm run lint:fix",
+    "deploy": "npm run build && cd .. && rm -f deploy.zip && zip -r deploy.zip . -x '*.git*' -x 'node_modules/*' -x 'frontend/node_modules/*' -x '__pycache__/*' -x '*.pyc' -x '.venv/*' -x 'venv/*' -x '*.map' && az webapp deploy --name 'a7059d94-721d-5ce2-838b-d9c09c40082f' --resource-group 'PhunditAI' --src-path './deploy.zip' --type zip"
   },
   "dependencies": {
     "@fluentui/react": "^8.109.0",
@@ -36,9 +37,9 @@
     "@eslint/js": "^9.1.1",
     "@types/dompurify": "^3.0.5",
     "@types/eslint-config-prettier": "^6.11.3",
-    "@types/jest": "^29.5.12",
+    "@types/jest": "^29.5.14",
     "@types/lodash-es": "^4.17.12",
-    "@types/mocha": "^10.0.6",
+    "@types/mocha": "^10.0.10",
     "@types/node": "^20.12.7",
     "@types/react": "^18.0.27",
     "@types/react-dom": "^18.0.10",

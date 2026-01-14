@@ -1,6 +1,6 @@
 import { useContext, useState } from 'react'
 import { FontIcon, Stack, TextField } from '@fluentui/react'
-import { SendRegular } from '@fluentui/react-icons'
+import { SendRegular, DismissCircleFilled } from '@fluentui/react-icons'
 
 import Send from '../../assets/Send.svg'
 
@@ -19,26 +19,35 @@ interface Props {
 
 export const QuestionInput = ({ onSend, disabled, placeholder, clearOnSend, conversationId }: Props) => {
   const [question, setQuestion] = useState<string>('')
-  const [base64Image, setBase64Image] = useState<string | null>(null);
+  const [base64Images, setBase64Images] = useState<string[]>([]);
 
   const appStateContext = useContext(AppStateContext)
   const OYD_ENABLED = appStateContext?.state.frontendSettings?.oyd_enabled || false;
 
   const handleImageUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const files = event.target.files;
 
-    if (file) {
-      await convertToBase64(file);
+    if (files && files.length > 0) {
+      const newImages: string[] = [];
+      
+      for (let i = 0; i < files.length; i++) {
+        try {
+          const resizedBase64 = await resizeImage(files[i], 800, 800);
+          newImages.push(resizedBase64);
+        } catch (error) {
+          console.error('Error processing file:', files[i].name, error);
+        }
+      }
+      
+      setBase64Images(prev => [...prev, ...newImages]);
     }
+    
+    // Reset the input so the same file can be selected again
+    event.target.value = '';
   };
 
-  const convertToBase64 = async (file: Blob) => {
-    try {
-      const resizedBase64 = await resizeImage(file, 800, 800);
-      setBase64Image(resizedBase64);
-    } catch (error) {
-      console.error('Error:', error);
-    }
+  const removeImage = (index: number) => {
+    setBase64Images(prev => prev.filter((_, i) => i !== index));
   };
 
   const sendQuestion = () => {
@@ -46,15 +55,30 @@ export const QuestionInput = ({ onSend, disabled, placeholder, clearOnSend, conv
       return
     }
 
-    const questionTest: ChatMessage["content"] = base64Image ? [{ type: "text", text: question }, { type: "image_url", image_url: { url: base64Image } }] : question.toString();
-
-    if (conversationId && questionTest !== undefined) {
-      onSend(questionTest, conversationId)
-      setBase64Image(null)
+    // Build message content with text and multiple images
+    let questionContent: ChatMessage["content"];
+    
+    if (base64Images.length > 0) {
+      const contentParts: Array<{type: 'text'; text: string} | {type: 'image_url'; image_url: {url: string}}> = [
+        { type: "text" as const, text: question }
+      ];
+      
+      base64Images.forEach(img => {
+        contentParts.push({ type: "image_url" as const, image_url: { url: img } });
+      });
+      
+      questionContent = contentParts;
     } else {
-      onSend(questionTest)
-      setBase64Image(null)
+      questionContent = question.toString();
     }
+
+    if (conversationId && questionContent !== undefined) {
+      onSend(questionContent, conversationId)
+    } else {
+      onSend(questionContent)
+    }
+    
+    setBase64Images([]);
 
     if (clearOnSend) {
       setQuestion('')
@@ -76,6 +100,23 @@ export const QuestionInput = ({ onSend, disabled, placeholder, clearOnSend, conv
 
   return (
     <Stack horizontal className={styles.questionInputContainer}>
+      {base64Images.length > 0 && (
+        <div className={styles.uploadedImagesContainer}>
+          {base64Images.map((img, index) => (
+            <div key={index} className={styles.uploadedImageWrapper}>
+              <img className={styles.uploadedImage} src={img} alt={`Upload ${index + 1}`} />
+              <button 
+                className={styles.removeImageButton}
+                onClick={() => removeImage(index)}
+                aria-label={`Remove image ${index + 1}`}
+                type="button"
+              >
+                <DismissCircleFilled className={styles.removeImageIcon} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <TextField
         className={styles.questionInputTextArea}
         placeholder={placeholder}
@@ -93,17 +134,21 @@ export const QuestionInput = ({ onSend, disabled, placeholder, clearOnSend, conv
             id="fileInput"
             onChange={(event) => handleImageUpload(event)}
             accept="image/*"
+            multiple
             className={styles.fileInput}
           />
-          <label htmlFor="fileInput" className={styles.fileLabel} aria-label='Upload Image'>
+          <label htmlFor="fileInput" className={styles.fileLabel} aria-label='Upload Images'>
             <FontIcon
               className={styles.fileIcon}
               iconName={'PhotoCollection'}
-              aria-label='Upload Image'
+              aria-label='Upload Images'
             />
+            {base64Images.length > 0 && (
+              <span className={styles.imageCount}>{base64Images.length}</span>
+            )}
           </label>
-        </div>)}
-      {base64Image && <img className={styles.uploadedImage} src={base64Image} alt="Uploaded Preview" />}
+        </div>
+      )}
       <div
         className={styles.questionInputSendButtonContainer}
         role="button"

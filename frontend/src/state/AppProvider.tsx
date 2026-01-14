@@ -64,7 +64,7 @@ const initialState: AppState = {
   },
   frontendSettings: null,
   feedbackState: {},
-  isLoading: true,
+  isLoading: false,  // Start as false - don't block UI while loading settings
   answerExecResult: {},
 }
 

@@ -2,6 +2,55 @@ import { chatHistorySampleData } from '../constants/chatHistory'
 
 import { ChatMessage, Conversation, ConversationRequest, CosmosDBHealth, CosmosDBStatus, UserInfo } from './models'
 
+// Retry utility for transient failures
+async function fetchWithRetry(
+  url: string, 
+  options: RequestInit, 
+  maxRetries = 3, 
+  timeoutMs = 30000
+): Promise<Response> {
+  let lastError: Error | null = null
+  
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
+    
+    try {
+      const response = await fetch(url, {
+        ...options,
+        signal: controller.signal
+      })
+      clearTimeout(timeoutId)
+      
+      // Don't retry on client errors (4xx), only on server errors (5xx) or network issues
+      if (response.ok || (response.status >= 400 && response.status < 500)) {
+        return response
+      }
+      
+      // Server error - retry
+      lastError = new Error(`Server error: ${response.status}`)
+      console.warn(`Attempt ${attempt}/${maxRetries} failed with status ${response.status}`)
+      
+    } catch (error: unknown) {
+      clearTimeout(timeoutId)
+      lastError = error instanceof Error ? error : new Error(String(error))
+      
+      if (lastError.name === 'AbortError') {
+        console.warn(`Attempt ${attempt}/${maxRetries} timed out after ${timeoutMs}ms`)
+      } else {
+        console.warn(`Attempt ${attempt}/${maxRetries} failed:`, lastError.message)
+      }
+    }
+    
+    // Wait before retrying (exponential backoff: 1s, 2s, 4s)
+    if (attempt < maxRetries) {
+      await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt - 1) * 1000))
+    }
+  }
+  
+  throw lastError || new Error('All retry attempts failed')
+}
+
 export async function conversationApi(options: ConversationRequest, abortSignal: AbortSignal): Promise<Response> {
   const response = await fetch('/conversation', {
     method: 'POST',
@@ -36,80 +85,84 @@ export const fetchChatHistoryInit = (): Conversation[] | null => {
 }
 
 export const historyList = async (offset = 0): Promise<Conversation[] | null> => {
-  const response = await fetch(`/history/list?offset=${offset}`, {
-    method: 'GET'
-  })
-    .then(async res => {
-      const payload = await res.json()
-      if (!Array.isArray(payload)) {
-        console.error('There was an issue fetching your data.')
-        return null
-      }
-      const conversations: Conversation[] = await Promise.all(
-        payload.map(async (conv: any) => {
-          let convMessages: ChatMessage[] = []
-          convMessages = await historyRead(conv.id)
-            .then(res => {
-              return res
-            })
-            .catch(err => {
-              console.error('error fetching messages: ', err)
-              return []
-            })
-          const conversation: Conversation = {
-            id: conv.id,
-            title: conv.title,
-            date: conv.createdAt,
-            messages: convMessages
-          }
-          return conversation
-        })
-      )
-      return conversations
-    })
-    .catch(_err => {
+  try {
+    const response = await fetchWithRetry(
+      `/history/list?offset=${offset}`,
+      { method: 'GET' },
+      3,  // max 3 retries
+      30000  // 30 second timeout per attempt
+    )
+    
+    if (!response.ok) {
+      console.error('Failed to load history:', response.status)
+      return null
+    }
+    
+    const payload = await response.json()
+    if (!Array.isArray(payload)) {
       console.error('There was an issue fetching your data.')
       return null
+    }
+    // Only load conversation metadata, not all messages (for performance)
+    const conversations: Conversation[] = payload.map((conv: any) => {
+      const conversation: Conversation = {
+        id: conv.id,
+        title: conv.title,
+        date: conv.createdAt,
+        messages: [] // Messages will be loaded when conversation is selected
+      }
+      return conversation
     })
-
-  return response
+    return conversations
+  } catch (err: unknown) {
+    const error = err instanceof Error ? err : new Error(String(err))
+    console.error('Failed to load history after retries:', error.message)
+    return null
+  }
 }
 
 export const historyRead = async (convId: string): Promise<ChatMessage[]> => {
-  const response = await fetch('/history/read', {
-    method: 'POST',
-    body: JSON.stringify({
-      conversation_id: convId
-    }),
-    headers: {
-      'Content-Type': 'application/json'
-    }
-  })
-    .then(async res => {
-      if (!res) {
-        return []
-      }
-      const payload = await res.json()
-      const messages: ChatMessage[] = []
-      if (payload?.messages) {
-        payload.messages.forEach((msg: any) => {
-          const message: ChatMessage = {
-            id: msg.id,
-            role: msg.role,
-            date: msg.createdAt,
-            content: msg.content,
-            feedback: msg.feedback ?? undefined
-          }
-          messages.push(message)
-        })
-      }
-      return messages
-    })
-    .catch(_err => {
-      console.error('There was an issue fetching your data.')
+  try {
+    const response = await fetchWithRetry(
+      '/history/read',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          conversation_id: convId
+        }),
+        headers: {
+          'Content-Type': 'application/json'
+        }
+      },
+      3,  // max 3 retries
+      60000  // 60 second timeout per attempt (longer for image-heavy conversations)
+    )
+    
+    if (!response.ok) {
+      console.error('Failed to load conversation:', response.status)
       return []
-    })
-  return response
+    }
+    
+    const payload = await response.json()
+    const messages: ChatMessage[] = []
+    if (payload?.messages) {
+      payload.messages.forEach((msg: any) => {
+        const message: ChatMessage = {
+          id: msg.id,
+          role: msg.role,
+          date: msg.createdAt,
+          content: msg.content,
+          feedback: msg.feedback ?? undefined
+        }
+        messages.push(message)
+      })
+    }
+    return messages
+  } catch (err: unknown) {
+    const error = err instanceof Error ? err : new Error(String(err))
+    console.error('Failed to load conversation after retries:', error.message)
+    return []
+  }
 }
 
 export const historyGenerate = async (
@@ -272,60 +325,62 @@ export const historyRename = async (convId: string, title: string): Promise<Resp
 }
 
 export const historyEnsure = async (): Promise<CosmosDBHealth> => {
-  const response = await fetch('/history/ensure', {
-    method: 'GET'
-  })
-    .then(async res => {
-      const respJson = await res.json()
-      let formattedResponse
-      if (respJson.message) {
-        formattedResponse = CosmosDBStatus.Working
+  try {
+    const response = await fetchWithRetry(
+      '/history/ensure',
+      { method: 'GET' },
+      3,  // max 3 retries
+      30000  // 30 second timeout
+    )
+    
+    const respJson = await response.json()
+    let formattedResponse
+    if (respJson.message) {
+      formattedResponse = CosmosDBStatus.Working
+    } else {
+      if (response.status === 500) {
+        formattedResponse = CosmosDBStatus.NotWorking
+      } else if (response.status === 401) {
+        formattedResponse = CosmosDBStatus.InvalidCredentials
+      } else if (response.status === 422) {
+        formattedResponse = respJson.error
       } else {
-        if (res.status === 500) {
-          formattedResponse = CosmosDBStatus.NotWorking
-        } else if (res.status === 401) {
-          formattedResponse = CosmosDBStatus.InvalidCredentials
-        } else if (res.status === 422) {
-          formattedResponse = respJson.error
-        } else {
-          formattedResponse = CosmosDBStatus.NotConfigured
-        }
+        formattedResponse = CosmosDBStatus.NotConfigured
       }
-      if (!res.ok) {
-        return {
-          cosmosDB: false,
-          status: formattedResponse
-        }
-      } else {
-        return {
-          cosmosDB: true,
-          status: formattedResponse
-        }
-      }
-    })
-    .catch(err => {
-      console.error('There was an issue fetching your data.')
+    }
+    if (!response.ok) {
       return {
         cosmosDB: false,
-        status: err
+        status: formattedResponse
       }
-    })
-  return response
+    } else {
+      return {
+        cosmosDB: true,
+        status: formattedResponse
+      }
+    }
+  } catch (err) {
+    console.error('Failed to check CosmosDB status after retries:', err)
+    return {
+      cosmosDB: false,
+      status: CosmosDBStatus.NotWorking
+    }
+  }
 }
 
 export const frontendSettings = async (): Promise<Response | null> => {
-  const response = await fetch('/frontend_settings', {
-    method: 'GET'
-  })
-    .then(res => {
-      return res.json()
-    })
-    .catch(_err => {
-      console.error('There was an issue fetching your data.')
-      return null
-    })
-
-  return response
+  try {
+    const response = await fetchWithRetry(
+      '/frontend_settings',
+      { method: 'GET' },
+      3,  // max 3 retries
+      15000  // 15 second timeout
+    )
+    return response.json()
+  } catch (err) {
+    console.error('Failed to fetch frontend settings after retries:', err)
+    return null
+  }
 }
 export const historyMessageFeedback = async (messageId: string, feedback: string): Promise<Response> => {
   const response = await fetch('/history/message_feedback', {

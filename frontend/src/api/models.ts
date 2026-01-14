@@ -37,10 +37,22 @@ export type AzureSqlServerExecResults = {
   all_exec_results: AzureSqlServerExecResult[]
 }
 
+export type ImageContent = {
+  type: 'image_url'
+  image_url: { url: string }
+}
+
+export type TextContent = {
+  type: 'text'
+  text: string
+}
+
+export type MessageContent = string | Array<TextContent | ImageContent>
+
 export type ChatMessage = {
   id: string
   role: string
-  content: string | [{ type: string; text: string }, { type: string; image_url: { url: string } }]
+  content: MessageContent
   end_turn?: boolean
   date: string
   feedback?: Feedback

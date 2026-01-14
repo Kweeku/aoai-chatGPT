@@ -114,7 +114,8 @@ export function ChatHistoryPanel(_props: ChatHistoryPanelProps) {
               fontWeight: '600',
               fontSize: '18px',
               marginRight: 'auto',
-              paddingLeft: '20px'
+              paddingLeft: '20px',
+              color: 'var(--text-primary)'
             }}>
             Chat history
           </Text>
@@ -175,7 +176,7 @@ export function ChatHistoryPanel(_props: ChatHistoryPanelProps) {
                 <Stack>
                   <Stack horizontalAlign="center" verticalAlign="center" style={{ width: '100%', marginTop: 10 }}>
                     <StackItem>
-                      <Text style={{ alignSelf: 'center', fontWeight: '400', fontSize: 16 }}>
+                      <Text style={{ alignSelf: 'center', fontWeight: '400', fontSize: 16, color: 'var(--text-primary)' }}>
                         {appStateContext?.state.isCosmosDBAvailable?.status && (
                           <span>{appStateContext?.state.isCosmosDBAvailable?.status}</span>
                         )}
@@ -183,7 +184,7 @@ export function ChatHistoryPanel(_props: ChatHistoryPanelProps) {
                       </Text>
                     </StackItem>
                     <StackItem>
-                      <Text style={{ alignSelf: 'center', fontWeight: '400', fontSize: 14 }}>
+                      <Text style={{ alignSelf: 'center', fontWeight: '400', fontSize: 14, color: 'var(--text-secondary)' }}>
                         <span>Chat history can't be saved at this time</span>
                       </Text>
                     </StackItem>
@@ -206,7 +207,7 @@ export function ChatHistoryPanel(_props: ChatHistoryPanelProps) {
                     />
                   </StackItem>
                   <StackItem>
-                    <Text style={{ alignSelf: 'center', fontWeight: '400', fontSize: 14 }}>
+                    <Text style={{ alignSelf: 'center', fontWeight: '400', fontSize: 14, color: 'var(--text-primary)' }}>
                       <span style={{ whiteSpace: 'pre-wrap' }}>Loading chat history</span>
                     </Text>
                   </StackItem>

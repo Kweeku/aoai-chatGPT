@@ -32,6 +32,8 @@ import {
   CosmosDBStatus,
   ErrorMessage,
   ExecResults,
+  TextContent,
+  ImageContent,
 } from "../../api";
 import { Answer } from "../../components/Answer";
 import { QuestionInput } from "../../components/QuestionInput";
@@ -112,9 +114,8 @@ const Chat = () => {
     }
   }, [appStateContext?.state.isLoading])
 
-  useEffect(() => {
-    setIsLoading(appStateContext?.state.chatHistoryLoadingState === ChatHistoryLoadingState.Loading)
-  }, [appStateContext?.state.chatHistoryLoadingState])
+  // Note: We don't tie isLoading to chat history loading state anymore.
+  // Chat history loads in the background and shouldn't block sending messages.
 
   const getUserInfoList = async () => {
     if (!AUTH_ENABLED) {
@@ -185,13 +186,14 @@ const Chat = () => {
     const abortController = new AbortController()
     abortFuncs.current.unshift(abortController)
 
-    const questionContent = typeof question === 'string' ? question : [{ type: "text", text: question[0].text }, { type: "image_url", image_url: { url: question[1].image_url.url } }]
-    question = typeof question !== 'string' && question[0]?.text?.length > 0 ? question[0].text : question
+    // Handle multiple images - pass the entire content array as-is
+    const questionContent = typeof question === 'string' ? question : question
+    const questionText = typeof question !== 'string' && Array.isArray(question) && question[0]?.type === 'text' ? (question[0] as TextContent).text : (typeof question === 'string' ? question : '')
 
     const userMessage: ChatMessage = {
       id: uuid(),
       role: 'user',
-      content: questionContent as string,
+      content: questionContent,
       date: new Date().toISOString()
     }
 
@@ -199,7 +201,7 @@ const Chat = () => {
     if (!conversationId) {
       conversation = {
         id: conversationId ?? uuid(),
-        title: question as string,
+        title: questionText as string,
         messages: [userMessage],
         date: new Date().toISOString()
       }
@@ -311,13 +313,14 @@ const Chat = () => {
     setShowLoadingMessage(true)
     const abortController = new AbortController()
     abortFuncs.current.unshift(abortController)
-    const questionContent = typeof question === 'string' ? question : [{ type: "text", text: question[0].text }, { type: "image_url", image_url: { url: question[1].image_url.url } }]
-    question = typeof question !== 'string' && question[0]?.text?.length > 0 ? question[0].text : question
+    // Handle multiple images - pass the entire content array as-is
+    const questionContent = typeof question === 'string' ? question : question
+    const questionText = typeof question !== 'string' && Array.isArray(question) && question[0]?.type === 'text' ? (question[0] as TextContent).text : (typeof question === 'string' ? question : '')
 
     const userMessage: ChatMessage = {
       id: uuid(),
       role: 'user',
-      content: questionContent as string,
+      content: questionContent,
       date: new Date().toISOString()
     }
 
@@ -397,9 +400,16 @@ const Chat = () => {
               if (obj !== '' && obj !== '{}') {
                 runningText += obj
                 result = JSON.parse(runningText)
-                if (!result.choices?.[0]?.messages?.[0].content) {
-                  errorResponseMessage = NO_CONTENT_ERROR
-                  throw Error()
+                // Check if this is a tool call response (no content expected) or a regular message
+                const firstMessage = result.choices?.[0]?.messages?.[0]
+                const isToolCall = firstMessage?.role === 'tool' && (firstMessage as any)?.tool_calls
+                
+                if (!firstMessage?.content && !isToolCall) {
+                  // Only error if it's not a tool call and has no content
+                  if (firstMessage?.role !== 'tool') {
+                    errorResponseMessage = NO_CONTENT_ERROR
+                    throw Error()
+                  }
                 }
                 if (result.choices?.length > 0) {
                   result.choices[0].messages.forEach(msg => {
@@ -802,7 +812,14 @@ const Chat = () => {
                     {answer.role === 'user' ? (
                       <div className={styles.chatMessageUser} tabIndex={0}>
                         <div className={styles.chatMessageUserMessage}>
-                          {typeof answer.content === "string" && answer.content ? answer.content : Array.isArray(answer.content) ? <>{answer.content[0].text} <img className={styles.uploadedImageChat} src={answer.content[1].image_url.url} alt="Uploaded Preview" /></> : null}
+                          {typeof answer.content === "string" ? answer.content : Array.isArray(answer.content) ? (
+                            <>
+                              {answer.content.map((part, partIndex) => (
+                                part.type === 'text' ? <span key={partIndex}>{(part as TextContent).text}</span> :
+                                part.type === 'image_url' ? <img key={partIndex} className={styles.uploadedImageChat} src={(part as ImageContent).image_url.url} alt={`Uploaded ${partIndex}`} /> : null
+                              ))}
+                            </>
+                          ) : null}
                         </div>
                       </div>
                     ) : answer.role === 'assistant' ? (

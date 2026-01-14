@@ -226,18 +226,100 @@ export const Answer = ({ answer, onCitationClicked, onExectResultClicked }: Prop
     )
   }
 
+  const downloadFile = async (content: string, language: string) => {
+    // Map language to file extension
+    const extMap: { [key: string]: string } = {
+      csv: 'csv',
+      json: 'json',
+      xml: 'xml',
+      html: 'html',
+      markdown: 'md',
+      md: 'md',
+      python: 'py',
+      py: 'py',
+      javascript: 'js',
+      js: 'js',
+      typescript: 'ts',
+      ts: 'ts',
+      css: 'css',
+      sql: 'sql',
+      yaml: 'yaml',
+      yml: 'yml',
+      bash: 'sh',
+      shell: 'sh',
+      plaintext: 'txt',
+      text: 'txt',
+    };
+    
+    const ext = extMap[language?.toLowerCase()] || 'txt';
+    const filename = `download.${ext}`;
+    
+    try {
+      const response = await fetch('/download', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ content, filename }),
+      });
+      
+      if (response.ok) {
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        window.URL.revokeObjectURL(url);
+        document.body.removeChild(a);
+      }
+    } catch (error) {
+      console.error('Download failed:', error);
+    }
+  };
+
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text);
+  };
+
   const components = {
     code({ node, ...props }: { node: any;[key: string]: any }) {
-      let language
+      let language = 'text'
       if (props.className) {
         const match = props.className.match(/language-(\w+)/)
-        language = match ? match[1] : undefined
+        language = match ? match[1] : 'text'
       }
       const codeString = node.children[0].value ?? ''
+      const isMultiLine = codeString.includes('\n') || codeString.length > 100
+      
       return (
-        <SyntaxHighlighter style={nord} language={language} PreTag="div" {...props}>
-          {codeString}
-        </SyntaxHighlighter>
+        <div className={styles.codeBlockContainer}>
+          {isMultiLine && (
+            <div className={styles.codeBlockHeader}>
+              <span className={styles.codeLanguage}>{language}</span>
+              <div className={styles.codeBlockActions}>
+                <button 
+                  className={styles.codeBlockButton} 
+                  onClick={() => copyToClipboard(codeString)}
+                  title="Copy to clipboard"
+                >
+                  <FontIcon iconName="Copy" />
+                </button>
+                <button 
+                  className={styles.codeBlockButton} 
+                  onClick={() => downloadFile(codeString, language)}
+                  title="Download file"
+                >
+                  <FontIcon iconName="Download" />
+                </button>
+              </div>
+            </div>
+          )}
+          <SyntaxHighlighter style={nord} language={language} PreTag="div" {...props}>
+            {codeString}
+          </SyntaxHighlighter>
+        </div>
       )
     }
   }

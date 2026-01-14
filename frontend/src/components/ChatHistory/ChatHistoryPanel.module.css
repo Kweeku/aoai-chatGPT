@@ -1,6 +1,9 @@
 .container {
   max-height: calc(100vh - 100px);
   width: 300px;
+  background-color: var(--sidebar-bg);
+  border-right: 1px solid var(--border-color);
+  transition: background-color 0.3s ease, border-color 0.3s ease;
 }
 
 .listContainer {
@@ -19,10 +22,16 @@
   box-sizing: border-box;
   border-radius: 5px;
   display: flex;
+  color: var(--text-primary);
+  transition: background-color 0.2s ease;
 }
 
 .itemCell:hover {
-  background: #e6e6e6;
+  background: var(--hover-bg);
+}
+
+.itemCellSelected {
+  background-color: var(--hover-bg);
 }
 
 .itemButton {
@@ -31,15 +40,16 @@
   align-items: center;
   width: 28px;
   height: 28px;
-  border: 1px solid #d1d1d1;
+  border: 1px solid var(--border-color);
   border-radius: 5px;
-  background-color: white;
+  background-color: var(--bg-secondary);
   margin: auto 2.5px;
   cursor: pointer;
+  color: var(--text-primary);
 }
 
 .itemButton:hover {
-  background-color: #e6e6e6;
+  background-color: var(--hover-bg);
 }
 
 .chatGroup {
@@ -63,6 +73,7 @@
   font-weight: 600;
   margin-bottom: 5px;
   padding-left: 15px;
+  color: var(--text-primary);
 }
 
 .chatTitle {
@@ -70,10 +81,16 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  color: var(--text-primary);
 }
 
 @media (max-width: 480px) {
   .container {
     width: 100%;
   }
+}
+
+.chatHistoryListContainer {
+  overflow-y: auto;
+  flex-grow: 1;
 }

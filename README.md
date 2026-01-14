@@ -2,6 +2,260 @@
 
 This repo contains sample code for a simple chat webapp that integrates with Azure OpenAI. Note: some portions of the app use preview APIs.
 
+## Deployment Notes (Sibyl Systems)
+
+This section documents the critical steps and fixes required to deploy this app successfully with GPT-5.2 and Microsoft Entra ID authentication.
+
+### GPT-5.2 Model Compatibility
+
+The GPT-5.2 model has different parameter requirements than earlier models. The following changes were made to `app.py`:
+
+1. **Use `max_completion_tokens` instead of `max_tokens`** - GPT-5.2 requires the newer parameter name
+2. **Remove `temperature` parameter** - GPT-5.2 only supports the default temperature value (1.0), custom values like 0.0 will cause a 400 error
+3. **Remove `top_p` parameter** - Similarly, custom top_p values may not be supported
+
+If you encounter errors like:
+```
+'temperature' does not support 0.0 with this model. Only the default (1) value is supported.
+```
+Ensure these parameters are removed from the `model_args` dictionary in `app.py`.
+
+### Critical Deployment Steps
+
+#### 1. Azure Resources Required
+- **Azure OpenAI resource** with a deployed model (e.g., `gpt-5.2-chat`)
+- **Azure App Service** (Python 3.11 runtime, B1 SKU or higher)
+- **Azure CosmosDB** (for chat history - optional but recommended)
+- **Microsoft Entra ID App Registration** (for authentication)
+
+#### 2. Enable Microsoft Entra ID Authentication (Easy Auth)
+
+```bash
+# Create App Registration
+az ad app create --display-name "YourAppName" --web-redirect-uris "https://<app-name>.azurewebsites.net/.auth/login/aad/callback"
+
+# Get the Application (client) ID from the output, then create a client secret
+az ad app credential reset --id <application-id> --append
+
+# Enable authentication on App Service
+az webapp auth-classic update \
+  --resource-group <resource-group> \
+  --name <app-name> \
+  --enabled true \
+  --action RedirectToLoginPage \
+  --aad-client-id <application-id> \
+  --aad-client-secret <client-secret> \
+  --aad-token-issuer-url "https://login.microsoftonline.com/<tenant-id>/v2.0" \
+  --aad-allowed-token-audiences "api://<application-id>" "<application-id>" "https://<app-name>.azurewebsites.net" \
+  --token-store true
+```
+
+#### 3. Configure CosmosDB for Chat History
+
+```bash
+# Create database and container (if not exists)
+az cosmosdb sql database create \
+  --account-name <cosmosdb-account> \
+  --resource-group <resource-group> \
+  --name db_conversation_history
+
+az cosmosdb sql container create \
+  --account-name <cosmosdb-account> \
+  --resource-group <resource-group> \
+  --database-name db_conversation_history \
+  --name conversations \
+  --partition-key-path /userId
+```
+
+#### 4. Required App Settings
+
+Set these environment variables in your App Service:
+
+```bash
+az webapp config appsettings set -g <resource-group> -n <app-name> --settings \
+  AZURE_OPENAI_RESOURCE="<openai-resource-name>" \
+  AZURE_OPENAI_MODEL="<model-deployment-name>" \
+  AZURE_OPENAI_KEY="<api-key>" \
+  AZURE_COSMOSDB_ACCOUNT="<cosmosdb-account-name>" \
+  AZURE_COSMOSDB_DATABASE="db_conversation_history" \
+  AZURE_COSMOSDB_CONVERSATIONS_CONTAINER="conversations" \
+  AZURE_COSMOSDB_ACCOUNT_KEY="<cosmosdb-key>" \
+  AZURE_COSMOSDB_ENABLE_FEEDBACK="True"
+```
+
+#### 5. Deploy the Application
+
+```bash
+# Zip and deploy
+cd /path/to/project
+zip -r /tmp/app-deploy.zip . -x "*.git*" -x "*node_modules*" -x "*__pycache__*" -x "*.pyc" -x "*.env*" -x "*.venv*"
+
+az webapp deployment source config-zip \
+  --resource-group <resource-group> \
+  --name <app-name> \
+  --src /tmp/app-deploy.zip
+```
+
+#### 6. Set Startup Command
+
+```bash
+az webapp config set \
+  --resource-group <resource-group> \
+  --name <app-name> \
+  --startup-file "python3 -m gunicorn app:app"
+```
+
+### Troubleshooting
+
+| Issue | Solution |
+|-------|----------|
+| 401 Unauthorized after login | Clear browser cache or use incognito window |
+| "temperature not supported" error | Remove temperature/top_p from model_args in app.py |
+| "max_tokens" error with GPT-5.2 | Change to `max_completion_tokens` in app.py |
+| Chat history not saving | Verify CosmosDB container exists with `/userId` partition key |
+| App not starting | Check startup command and logs with `az webapp log tail` |
+
+---
+
+## Cleanup: Disable and Delete All Resources
+
+When you're done with the deployment, follow these steps to clean up all resources:
+
+### Option 1: Delete Entire Resource Group (Recommended)
+
+If all resources are in a dedicated resource group:
+
+```bash
+# Delete the entire resource group and all resources within it
+az group delete --name <resource-group> --yes --no-wait
+```
+
+### Option 2: Delete Individual Resources
+
+If resources are shared with other projects, delete them individually:
+
+```bash
+# 1. Delete the App Service
+az webapp delete --name <app-name> --resource-group <resource-group>
+
+# 2. Delete the App Service Plan (if no other apps use it)
+az appservice plan delete --name <app-service-plan-name> --resource-group <resource-group> --yes
+
+# 3. Delete the App Registration
+az ad app delete --id <application-id>
+
+# 4. Delete CosmosDB database (keeps the account)
+az cosmosdb sql database delete \
+  --account-name <cosmosdb-account> \
+  --resource-group <resource-group> \
+  --name db_conversation_history \
+  --yes
+
+# 5. Delete CosmosDB account (if dedicated to this app)
+az cosmosdb delete --name <cosmosdb-account> --resource-group <resource-group> --yes
+
+# 6. Delete Azure OpenAI resource (if dedicated to this app)
+az cognitiveservices account delete \
+  --name <openai-resource-name> \
+  --resource-group <resource-group>
+
+# 7. Delete Application Insights (if created)
+az monitor app-insights component delete \
+  --app <app-insights-name> \
+  --resource-group <resource-group>
+```
+
+### Disable Without Deleting
+
+To temporarily disable the app without deleting resources:
+
+```bash
+# Stop the App Service (stops billing for compute, keeps configuration)
+az webapp stop --name <app-name> --resource-group <resource-group>
+
+# To restart later
+az webapp start --name <app-name> --resource-group <resource-group>
+```
+
+---
+
+## Granting Access to Other Users
+
+### 1. Grant Access to the Web Application
+
+Users need to be added to the Microsoft Entra ID App Registration:
+
+```bash
+# Add a user to the app (they can then sign in)
+# Option A: Allow all users in your tenant (default)
+# No action needed - all users in your Azure AD tenant can sign in
+
+# Option B: Restrict to specific users/groups
+# Go to Azure Portal > Microsoft Entra ID > Enterprise Applications > Your App > Users and groups
+# Click "Add user/group" and select the users or groups to grant access
+```
+
+Via Azure Portal:
+1. Go to **Microsoft Entra ID** > **Enterprise applications**
+2. Find your application (same name as App Registration)
+3. Go to **Users and groups**
+4. Click **Add user/group**
+5. Select users or groups to grant access
+
+### 2. Grant Access to Azure Resources (for Developers/Admins)
+
+To allow another user to manage the Azure resources:
+
+```bash
+# Grant Contributor role on the resource group
+az role assignment create \
+  --assignee <user-email-or-object-id> \
+  --role "Contributor" \
+  --resource-group <resource-group>
+
+# Or grant specific roles for least privilege:
+
+# App Service Contributor (manage web app)
+az role assignment create \
+  --assignee <user-email-or-object-id> \
+  --role "Website Contributor" \
+  --resource-group <resource-group>
+
+# CosmosDB Contributor (manage database)
+az role assignment create \
+  --assignee <user-email-or-object-id> \
+  --role "DocumentDB Account Contributor" \
+  --resource-group <resource-group>
+
+# Cognitive Services Contributor (manage OpenAI)
+az role assignment create \
+  --assignee <user-email-or-object-id> \
+  --role "Cognitive Services Contributor" \
+  --resource-group <resource-group>
+```
+
+### 3. Grant Read-Only Access to Chat History (CosmosDB)
+
+For users who need to view but not modify chat history:
+
+```bash
+az role assignment create \
+  --assignee <user-email-or-object-id> \
+  --role "Cosmos DB Account Reader Role" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.DocumentDB/databaseAccounts/<cosmosdb-account>
+```
+
+### 4. Access Levels Summary
+
+| Role | Can Sign In | Can View Chats | Can Manage App | Can Manage Azure Resources |
+|------|-------------|----------------|----------------|---------------------------|
+| End User | ✅ | Own only | ❌ | ❌ |
+| Chat Admin | ✅ | All (via CosmosDB) | ❌ | ❌ |
+| Developer | ✅ | All | ✅ | ✅ (limited) |
+| Owner | ✅ | All | ✅ | ✅ (full) |
+
+---
+
 ## Prerequisites
 - An existing Azure OpenAI resource and model deployment of a chat model (e.g. `gpt-35-turbo-16k`, `gpt-4`)
 - To use Azure OpenAI on your data, one of the following data sources:

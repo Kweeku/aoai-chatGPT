@@ -1,4 +1,5 @@
 import uuid
+import logging
 from datetime import datetime
 from azure.cosmos.aio import CosmosClient
 from azure.cosmos import exceptions
@@ -163,7 +164,7 @@ class CosmosConversationClient():
         else:
             return False
 
-    async def get_messages(self, user_id, conversation_id):
+    async def get_messages(self, user_id, conversation_id, limit=100):
         parameters = [
             {
                 'name': '@conversationId',
@@ -174,10 +175,15 @@ class CosmosConversationClient():
                 'value': user_id
             }
         ]
-        query = f"SELECT * FROM c WHERE c.conversationId = @conversationId AND c.type='message' AND c.userId = @userId ORDER BY c.timestamp ASC"
+        # Only select specific fields to reduce payload size - exclude large content initially
+        query = f"SELECT c.id, c.role, c.content, c.createdAt, c.feedback, c.conversationId, c.type, c.userId FROM c WHERE c.conversationId = @conversationId AND c.type='message' AND c.userId = @userId ORDER BY c.createdAt ASC OFFSET 0 LIMIT {limit}"
         messages = []
-        async for item in self.container_client.query_items(query=query, parameters=parameters):
-            messages.append(item)
+        try:
+            async for item in self.container_client.query_items(query=query, parameters=parameters):
+                messages.append(item)
+        except Exception as e:
+            logging.error(f"Error fetching messages: {e}")
+            raise
 
         return messages
 

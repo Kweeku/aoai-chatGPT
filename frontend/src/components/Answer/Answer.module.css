@@ -4,11 +4,10 @@
   align-items: flex-start;
   padding: 8.1285px;
   gap: 5.42px;
-  background: #ffffff;
-  box-shadow:
-    0px 1px 2px rgba(0, 0, 0, 0.14),
-    0px 0px 2px rgba(0, 0, 0, 0.12);
+  background: var(--chat-assistant-bg);
+  box-shadow: 0px 1px 2px var(--shadow-color), 0px 0px 2px var(--shadow-color);
   border-radius: 5.419px;
+  transition: background-color 0.3s ease;
 }
 
 .answerText {
@@ -16,7 +15,7 @@
   font-weight: 400;
   font-size: 14px;
   line-height: 20px;
-  color: #323130;
+  color: var(--text-primary);
   flex: none;
   order: 1;
   align-self: stretch;
@@ -55,7 +54,7 @@
   display: flex;
   align-items: center;
   text-align: center;
-  color: #707070;
+  color: var(--text-muted);
   flex: none;
   order: 1;
   flex-grow: 0;
@@ -76,13 +75,13 @@
   font-size: 12px;
   line-height: 16px;
 
-  color: #115ea3;
+  color: var(--accent-color);
   display: flex;
   flex-direction: row;
   align-items: center;
   padding: 4px 6px;
   gap: 4px;
-  border: 1px solid #d1d1d1;
+  border: 1px solid var(--border-color);
   border-radius: 4px;
 }
 
@@ -100,7 +99,7 @@
   padding: 0px;
   width: 14px;
   height: 14px;
-  border: 1px solid #e0e0e0;
+  border: 1px solid var(--border-color);
   border-radius: 4px;
   flex: none;
   flex-grow: 0;
@@ -110,7 +109,7 @@
   font-size: 10px;
   line-height: 14px;
   text-align: center;
-  color: #424242;
+  color: var(--text-secondary);
   cursor: pointer;
 }
 
@@ -126,7 +125,7 @@
   align-items: center;
   padding: 0px;
   margin-top: 4px;
-  color: #616161;
+  color: var(--text-secondary);
   font-size: 10px;
 }
 
@@ -143,7 +142,7 @@
   line-height: 16px;
   display: flex;
   align-items: center;
-  color: #616161;
+  color: var(--text-secondary);
 }
 
 .accordionTitle:hover {
@@ -159,7 +158,7 @@
   padding: 0px;
   width: 14px;
   height: 14px;
-  border: 1px solid #e0e0e0;
+  border: 1px solid var(--border-color);
   border-radius: 4px;
   flex: none;
   order: 2;
@@ -170,7 +169,7 @@
   font-size: 10px;
   line-height: 14px;
   text-align: center;
-  color: #424242;
+  color: var(--text-secondary);
   cursor: pointer;
 }
 
@@ -200,4 +199,54 @@ sup {
   .answerDisclaimer {
     margin-bottom: 5px;
   }
+}
+
+.codeBlockContainer {
+  position: relative;
+  margin: 8px 0;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.codeBlockHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--code-bg);
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.codeLanguage {
+  color: var(--accent-color);
+  font-size: 12px;
+  font-weight: 500;
+  text-transform: uppercase;
+}
+
+.codeBlockActions {
+  display: flex;
+  gap: 8px;
+}
+
+.codeBlockButton {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.2s;
+}
+
+.codeBlockButton:hover {
+  background: var(--hover-bg);
+  color: var(--accent-color);
+}
+
+.codeBlockButton i {
+  font-size: 14px;
 }

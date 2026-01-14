@@ -5,6 +5,8 @@ import logging
 import uuid
 import httpx
 import asyncio
+import base64
+import io
 from quart import (
     Blueprint,
     Quart,
@@ -14,6 +16,7 @@ from quart import (
     send_from_directory,
     render_template,
     current_app,
+    Response,
 )
 
 from openai import AsyncAzureOpenAI
@@ -35,6 +38,7 @@ from backend.utils import (
     convert_to_pf_format,
     format_pf_non_streaming_response,
 )
+from backend.tools import LOCAL_TOOLS, LOCAL_TOOL_DEFINITIONS
 
 bp = Blueprint("routes", __name__, static_folder="static", template_folder="static")
 
@@ -50,11 +54,12 @@ def create_app():
     async def init():
         try:
             app.cosmos_conversation_client = await init_cosmosdb_client()
-            cosmos_db_ready.set()
         except Exception as e:
             logging.exception("Failed to initialize CosmosDB client")
             app.cosmos_conversation_client = None
-            raise e
+        finally:
+            # Always set the event so endpoints don't block forever
+            cosmos_db_ready.set()
     
     return app
 
@@ -76,6 +81,24 @@ async def favicon():
 @bp.route("/assets/<path:path>")
 async def assets(path):
     return await send_from_directory("static/assets", path)
+
+
+@bp.route("/health", methods=["GET"])
+async def health_check():
+    """Health check endpoint for Azure App Service health probes and keep-alive pings.
+    Returns a quick 200 response to keep the container warm."""
+    health_status = {
+        "status": "healthy",
+        "cosmos_db_ready": cosmos_db_ready.is_set(),
+    }
+    
+    # Optionally check if CosmosDB client is available
+    try:
+        health_status["cosmos_client_initialized"] = current_app.cosmos_conversation_client is not None
+    except:
+        health_status["cosmos_client_initialized"] = False
+    
+    return jsonify(health_status), 200
 
 
 # Debug settings
@@ -110,9 +133,12 @@ frontend_settings = {
 # Enable Microsoft Defender for Cloud Integration
 MS_DEFENDER_ENABLED = os.environ.get("MS_DEFENDER_ENABLED", "true").lower() == "true"
 
+# Enable Gemini Web Search Tool
+GEMINI_SEARCH_ENABLED = os.environ.get("GEMINI_SEARCH_ENABLED", "true").lower() == "true"
 
 azure_openai_tools = []
 azure_openai_available_tools = []
+local_tools_registry = {}  # Maps tool names to their handler functions
 
 # Initialize Azure OpenAI Client
 async def init_openai_client():
@@ -162,7 +188,7 @@ async def init_openai_client():
         # Default Headers
         default_headers = {"x-ms-useragent": USER_AGENT}
 
-        # Remote function calls
+        # Remote function calls (Azure Functions)
         if app_settings.azure_openai.function_call_azure_functions_enabled:
             azure_functions_tools_url = f"{app_settings.azure_openai.function_call_azure_functions_tools_base_url}?code={app_settings.azure_openai.function_call_azure_functions_tools_key}"
             async with httpx.AsyncClient() as client:
@@ -175,6 +201,19 @@ async def init_openai_client():
             else:
                 logging.error(f"An error occurred while getting OpenAI Function Call tools metadata: {response.status_code}")
 
+        # Local function calls (Gemini Web Search, etc.)
+        if GEMINI_SEARCH_ENABLED:
+            gemini_api_key = os.environ.get("GEMINI_API_KEY", "")
+            if gemini_api_key:
+                logging.info("Gemini web search tool enabled")
+                azure_openai_tools.extend(LOCAL_TOOL_DEFINITIONS)
+                for tool in LOCAL_TOOL_DEFINITIONS:
+                    tool_name = tool["function"]["name"]
+                    azure_openai_available_tools.append(tool_name)
+                    if tool_name in LOCAL_TOOLS:
+                        local_tools_registry[tool_name] = LOCAL_TOOLS[tool_name]
+            else:
+                logging.warning("GEMINI_SEARCH_ENABLED is true but GEMINI_API_KEY is not set")
         
         azure_openai_client = AsyncAzureOpenAI(
             api_version=app_settings.azure_openai.preview_api_version,
@@ -190,9 +229,39 @@ async def init_openai_client():
         azure_openai_client = None
         raise e
 
+
+async def execute_tool_call(function_name: str, function_args: str) -> str:
+    """
+    Execute a tool call - either local or remote.
+    
+    Args:
+        function_name: Name of the function to call
+        function_args: JSON string of function arguments
+        
+    Returns:
+        The function result as a string
+    """
+    # Check if it's a local tool first
+    if function_name in local_tools_registry:
+        logging.info(f"Executing local tool: {function_name}")
+        try:
+            handler = local_tools_registry[function_name]
+            result = await handler(function_args)
+            return result
+        except Exception as e:
+            logging.exception(f"Error executing local tool {function_name}: {e}")
+            return json.dumps({"error": str(e)})
+    
+    # Fall back to remote Azure Function call
+    if app_settings.azure_openai.function_call_azure_functions_enabled:
+        return await openai_remote_azure_function_call(function_name, function_args)
+    
+    return json.dumps({"error": f"Tool '{function_name}' not found"})
+
+
 async def openai_remote_azure_function_call(function_name, function_args):
     if app_settings.azure_openai.function_call_azure_functions_enabled is not True:
-        return
+        return json.dumps({"error": "Remote function calls not enabled"})
 
     azure_functions_tool_url = f"{app_settings.azure_openai.function_call_azure_functions_tool_base_url}?code={app_settings.azure_openai.function_call_azure_functions_tool_key}"
     headers = {'content-type': 'application/json'}
@@ -253,12 +322,15 @@ def prepare_model_args(request_body, request_headers):
         if message:
             match message["role"]:
                 case "user":
-                    messages.append(
-                        {
-                            "role": message["role"],
-                            "content": message["content"]
-                        }
-                    )
+                    # Ensure user messages have content
+                    content = message.get("content", "")
+                    if content:  # Only add if there's actual content
+                        messages.append(
+                            {
+                                "role": message["role"],
+                                "content": content
+                            }
+                        )
                 case "assistant" | "function" | "tool":
                     messages_helper = {}
                     messages_helper["role"] = message["role"]
@@ -266,7 +338,12 @@ def prepare_model_args(request_body, request_headers):
                         messages_helper["name"] = message["name"]
                     if "function_call" in message:
                         messages_helper["function_call"] = message["function_call"]
-                    messages_helper["content"] = message["content"]
+                    # Handle None or missing content
+                    content = message.get("content")
+                    if content is not None:
+                        messages_helper["content"] = content
+                    else:
+                        messages_helper["content"] = ""
                     if "context" in message:
                         context_obj = json.loads(message["context"])
                         messages_helper["context"] = context_obj
@@ -283,9 +360,7 @@ def prepare_model_args(request_body, request_headers):
 
     model_args = {
         "messages": messages,
-        "temperature": app_settings.azure_openai.temperature,
-        "max_tokens": app_settings.azure_openai.max_tokens,
-        "top_p": app_settings.azure_openai.top_p,
+        "max_completion_tokens": app_settings.azure_openai.max_tokens,
         "stop": app_settings.azure_openai.stop_sequence,
         "stream": app_settings.azure_openai.stream,
         "model": app_settings.azure_openai.model
@@ -293,7 +368,8 @@ def prepare_model_args(request_body, request_headers):
 
     if len(messages) > 0:
         if messages[-1]["role"] == "user":
-            if app_settings.azure_openai.function_call_azure_functions_enabled and len(azure_openai_tools) > 0:
+            # Add tools if any are available (either remote Azure Functions or local tools like Gemini search)
+            if len(azure_openai_tools) > 0:
                 model_args["tools"] = azure_openai_tools
 
             if app_settings.datasource:
@@ -391,7 +467,7 @@ async def process_function_call(response):
             if tool_call.function.name not in azure_openai_available_tools:
                 continue
             
-            function_response = await openai_remote_azure_function_call(tool_call.function.name, tool_call.function.arguments)
+            function_response = await execute_tool_call(tool_call.function.name, tool_call.function.arguments)
 
             # adding assistant response to messages
             messages.append(
@@ -507,7 +583,7 @@ async def process_function_call_stream(completionChunk, function_call_stream_sta
             function_call_stream_state.tool_calls.append(function_call_stream_state.current_tool_call)
             
             for tool_call in function_call_stream_state.tool_calls:
-                tool_response = await openai_remote_azure_function_call(tool_call["tool_name"], tool_call["tool_arguments"])
+                tool_response = await execute_tool_call(tool_call["tool_name"], tool_call["tool_arguments"])
 
                 function_call_stream_state.function_messages.append({
                     "role": "assistant",
@@ -536,16 +612,36 @@ async def stream_chat_request(request_body, request_headers):
     history_metadata = request_body.get("history_metadata", {})
     
     async def generate(apim_request_id, history_metadata):
-        if app_settings.azure_openai.function_call_azure_functions_enabled:
+        # Enable function call handling if any tools are available (remote or local)
+        tools_enabled = app_settings.azure_openai.function_call_azure_functions_enabled or len(local_tools_registry) > 0
+        
+        if tools_enabled:
             # Maintain state during function call streaming
             function_call_stream_state = AzureOpenaiFunctionCallStreamState()
             
             async for completionChunk in response:
                 stream_state = await process_function_call_stream(completionChunk, function_call_stream_state, request_body, request_headers, history_metadata, apim_request_id)
                 
-                # No function call, asistant response
+                # No function call, assistant response
                 if stream_state == "INITIAL":
                     yield format_stream_response(completionChunk, history_metadata, apim_request_id)
+                
+                # Function call detected - send a status message to the client
+                if stream_state == "STREAMING":
+                    tool_name = function_call_stream_state.tool_name
+                    if tool_name and not hasattr(function_call_stream_state, '_status_sent'):
+                        # Send a status message about the tool being used
+                        status_message = {
+                            "id": "tool-status",
+                            "model": app_settings.azure_openai.model,
+                            "created": 0,
+                            "object": "chat.completion.chunk",
+                            "choices": [{"messages": [{"role": "assistant", "content": f"🔍 Searching the web..."}]}],
+                            "history_metadata": history_metadata,
+                            "apim-request-id": apim_request_id,
+                        }
+                        yield json.dumps(status_message) + "\n"
+                        function_call_stream_state._status_sent = True
 
                 # Function call stream completed, functions were executed.
                 # Append function calls and results to history and send to OpenAI, to stream the final answer.
@@ -597,6 +693,53 @@ def get_frontend_settings():
         return jsonify(frontend_settings), 200
     except Exception as e:
         logging.exception("Exception in /frontend_settings")
+        return jsonify({"error": str(e)}), 500
+
+
+@bp.route("/download", methods=["POST"])
+async def download_file():
+    """
+    Endpoint to generate downloadable files from content.
+    Expects JSON with: content (string), filename (string), mimetype (optional)
+    """
+    try:
+        if not request.is_json:
+            return jsonify({"error": "request must be json"}), 415
+        
+        request_json = await request.get_json()
+        content = request_json.get("content", "")
+        filename = request_json.get("filename", "download.txt")
+        mimetype = request_json.get("mimetype", "text/plain")
+        
+        # Determine mimetype based on file extension if not provided
+        if mimetype == "text/plain":
+            ext = filename.lower().split('.')[-1] if '.' in filename else ''
+            mimetype_map = {
+                'csv': 'text/csv',
+                'json': 'application/json',
+                'xml': 'application/xml',
+                'html': 'text/html',
+                'md': 'text/markdown',
+                'txt': 'text/plain',
+                'py': 'text/x-python',
+                'js': 'text/javascript',
+                'css': 'text/css',
+            }
+            mimetype = mimetype_map.get(ext, 'text/plain')
+        
+        # Create response with file download headers
+        response = Response(
+            content,
+            mimetype=mimetype,
+            headers={
+                'Content-Disposition': f'attachment; filename="{filename}"',
+                'Content-Type': f'{mimetype}; charset=utf-8'
+            }
+        )
+        return response
+        
+    except Exception as e:
+        logging.exception("Exception in /download")
         return jsonify({"error": str(e)}), 500
 
 
@@ -805,18 +948,26 @@ async def list_conversations():
 
     ## make sure cosmos is configured
     if not current_app.cosmos_conversation_client:
-        raise Exception("CosmosDB is not configured or not working")
+        return jsonify({"error": "CosmosDB is not configured or not working"}), 500
 
-    ## get the conversations from cosmos
-    conversations = await current_app.cosmos_conversation_client.get_conversations(
-        user_id, offset=offset, limit=25
-    )
-    if not isinstance(conversations, list):
-        return jsonify({"error": f"No conversations for {user_id} were found"}), 404
+    try:
+        ## get the conversations from cosmos with timeout
+        conversations = await asyncio.wait_for(
+            current_app.cosmos_conversation_client.get_conversations(user_id, offset=offset, limit=25),
+            timeout=30.0
+        )
+        if not isinstance(conversations, list):
+            return jsonify({"error": f"No conversations for {user_id} were found"}), 404
 
-    ## return the conversation ids
-
-    return jsonify(conversations), 200
+        ## return the conversation ids
+        return jsonify(conversations), 200
+    
+    except asyncio.TimeoutError:
+        logging.error(f"Timeout listing conversations for user {user_id}")
+        return jsonify({"error": "Request timed out"}), 504
+    except Exception as e:
+        logging.exception(f"Error listing conversations: {e}")
+        return jsonify({"error": str(e)}), 500
 
 
 @bp.route("/history/read", methods=["POST"])
@@ -834,41 +985,52 @@ async def get_conversation():
 
     ## make sure cosmos is configured
     if not current_app.cosmos_conversation_client:
-        raise Exception("CosmosDB is not configured or not working")
+        return jsonify({"error": "CosmosDB is not configured or not working"}), 500
 
-    ## get the conversation object and the related messages from cosmos
-    conversation = await current_app.cosmos_conversation_client.get_conversation(
-        user_id, conversation_id
-    )
-    ## return the conversation id and the messages in the bot frontend format
-    if not conversation:
-        return (
-            jsonify(
-                {
-                    "error": f"Conversation {conversation_id} was not found. It either does not exist or the logged in user does not have access to it."
-                }
-            ),
-            404,
+    try:
+        ## get the conversation object and the related messages from cosmos with timeout
+        conversation = await asyncio.wait_for(
+            current_app.cosmos_conversation_client.get_conversation(user_id, conversation_id),
+            timeout=30.0
+        )
+        ## return the conversation id and the messages in the bot frontend format
+        if not conversation:
+            return (
+                jsonify(
+                    {
+                        "error": f"Conversation {conversation_id} was not found. It either does not exist or the logged in user does not have access to it."
+                    }
+                ),
+                404,
+            )
+
+        # get the messages for the conversation from cosmos with timeout
+        conversation_messages = await asyncio.wait_for(
+            current_app.cosmos_conversation_client.get_messages(user_id, conversation_id),
+            timeout=60.0
         )
 
-    # get the messages for the conversation from cosmos
-    conversation_messages = await current_app.cosmos_conversation_client.get_messages(
-        user_id, conversation_id
-    )
+        ## format the messages in the bot frontend format
+        messages = [
+            {
+                "id": msg["id"],
+                "role": msg["role"],
+                "content": msg["content"],
+                "createdAt": msg["createdAt"],
+                "feedback": msg.get("feedback"),
+            }
+            for msg in conversation_messages
+        ]
 
-    ## format the messages in the bot frontend format
-    messages = [
-        {
-            "id": msg["id"],
-            "role": msg["role"],
-            "content": msg["content"],
-            "createdAt": msg["createdAt"],
-            "feedback": msg.get("feedback"),
-        }
-        for msg in conversation_messages
-    ]
-
-    return jsonify({"conversation_id": conversation_id, "messages": messages}), 200
+        logging.info(f"Loaded {len(messages)} messages for conversation {conversation_id}")
+        return jsonify({"conversation_id": conversation_id, "messages": messages}), 200
+    
+    except asyncio.TimeoutError:
+        logging.error(f"Timeout loading conversation {conversation_id}")
+        return jsonify({"error": "Request timed out. The conversation may have too much data."}), 504
+    except Exception as e:
+        logging.exception(f"Error loading conversation {conversation_id}: {e}")
+        return jsonify({"error": str(e)}), 500
 
 
 @bp.route("/history/rename", methods=["POST"])
@@ -1050,7 +1212,7 @@ async def generate_title(conversation_messages) -> str:
     try:
         azure_openai_client = await init_openai_client()
         response = await azure_openai_client.chat.completions.create(
-            model=app_settings.azure_openai.model, messages=messages, temperature=1, max_tokens=64
+            model=app_settings.azure_openai.model, messages=messages, temperature=1, max_completion_tokens=64
         )
 
         title = response.choices[0].message.content
